@@ -64,11 +64,29 @@ jobs:
     env:
       ANDROID_ROOT: ${{ github.workspace }}/workspace/fox_${{ inputs.MANIFEST_BRANCH }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
       - name: Clean up the runner
         uses: rokibhasansagar/slimhub_actions@main
+
+      - name: Prepare the build environment
+        run: |
+          sudo apt-get install git aria2 -y
+          git clone --depth 1 https://gitlab.com/OrangeFox/misc/scripts /tmp/fox-scripts
+          cd /tmp/fox-scripts
+          sudo bash setup/android_build_env.sh
+          sed -i 's/cd -/cd ../g' setup/install_android_sdk.sh
+          sudo bash setup/install_android_sdk.sh
+          cd /
+          sudo rm -rf /tmp/fox-scripts
+
+      - name: Maximize build disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 4096
+          temp-reserve-mb: 100
+          swap-size-mb: 8192
+
+      - name: Check out repository
+        uses: actions/checkout@v4
 
       - name: Initialize workspace
         id: pwd
@@ -76,16 +94,7 @@ jobs:
           mkdir -p workspace
           cd workspace
           echo "workspace-folder=$(pwd)" >> "$GITHUB_OUTPUT"
-
-      - name: Prepare the build environment
-        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
-        run: |
-          sudo apt-get install git aria2 -y
-          git clone --depth 1 https://gitlab.com/OrangeFox/misc/scripts
-          cd scripts
-          sudo bash setup/android_build_env.sh
-          sed -i 's/cd -/cd ../g' setup/install_android_sdk.sh
-          sudo bash setup/install_android_sdk.sh
+          df -h
 
       - name: Sync OrangeFox sources
         working-directory: ${{ steps.pwd.outputs.workspace-folder }}
@@ -96,6 +105,9 @@ jobs:
           git clone --depth 1 "$SYNC_URL"
           cd sync
           ./orangefox_sync.sh --branch "$MANIFEST_BRANCH" --path "$ANDROID_ROOT"
+          cd ..
+          rm -rf sync
+          df -h
 
       - name: Clone device tree
         working-directory: ${{ steps.pwd.outputs.workspace-folder }}
@@ -124,11 +136,6 @@ jobs:
           if [ -d "$DEST/recovery/root/vendor/bin" ]; then
             find "$DEST/recovery/root/vendor/bin" -type f -exec chmod 755 {} +
           fi
-
-      - name: Set swap space
-        uses: pierotofy/set-swap-space@master
-        with:
-          swap-size-gb: 12
 
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@v1.2
