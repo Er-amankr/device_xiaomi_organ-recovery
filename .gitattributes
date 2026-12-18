@@ -1,0 +1,20 @@
+* filter=tab-to-space text=auto eol=lf
+
+prebuilt/kernel binary
+recovery/root/vendor/bin/* binary
+recovery/root/vendor/bin/hw/* binary
+# Stock Xiaomi touch config; keep its CRLF bytes instead of eol=lf conversion.
+recovery/root/vendor/firmware/p83_ft8208.ini binary -filter
+
+*.so binary
+*.bin binary
+
+*.elf binary
+*.msc binary
+*.qdb binary
+*.ta binary
+*.tz binary
+*.mbn binary
+*.mdt binary
+*.b[0-9]* binary
+*.e[0-9]* binary

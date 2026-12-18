@@ -1,0 +1,15 @@
+# Copyright (C) 2026 chkndrp
+# SPDX-License-Identifier: GPL-3.0-only
+
+service virtual_torch /system/bin/virtual_torch.sh
+    user root
+    group root
+    priority 5
+    seclabel u:r:recovery:s0
+    task_profiles ServiceCapacityLow
+    disabled
+
+on property:twrp.modules.loaded=true
+    wait /sys/class/leds/led:switch_0
+    wait /sys/class/leds/led:torch_0
+    start virtual_torch

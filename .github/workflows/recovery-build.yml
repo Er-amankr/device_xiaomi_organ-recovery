@@ -1,0 +1,258 @@
+# Credits to azwhikaru & chkndrp
+# https://github.com/azwhikaru/Action-OFRP-Builder
+#
+# Manual GitHub Actions builder for the Xiaomi Redmi Pad 2 Pro 5G (organ)
+# device tree, adapted from chkndrp/actions-recovery-builder to sync the
+# OrangeFox fox_16.0 sources.
+#
+# The "build" job only runs when the repository owner dispatches the workflow
+# (github.event.repository.owner.id == github.event.sender.id). Keep this
+# workflow in your own repository or fork and run it from that account.
+#
+# When DEVICE_TREE_URL is empty, the device tree is copied from the repository
+# checked out by this workflow (the workflow must then live in the device tree
+# repository itself). Otherwise the given URL and branch are cloned.
+
+name: recovery-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      SYNC_URL:
+        description: 'OrangeFox sync repository URL'
+        required: true
+        default: 'https://gitlab.com/OrangeFox/sync.git'
+      MANIFEST_BRANCH:
+        description: 'OrangeFox sync branch (16.0 syncs into fox_16.0)'
+        required: true
+        default: '16.0'
+      DEVICE_TREE_URL:
+        description: 'Device tree git URL (empty = use this checked-out repository)'
+        required: false
+        default: ''
+      DEVICE_TREE_BRANCH:
+        description: 'Device tree branch (empty = use the ref selected for this run)'
+        required: false
+        default: ''
+      DEVICE_PATH:
+        description: 'Device tree path inside the Android source tree'
+        required: true
+        default: 'device/xiaomi/organ'
+      DEVICE_NAME:
+        description: 'Device codename (out/target/product/<name>)'
+        required: true
+        default: 'organ'
+      DEVICE_VARIANT:
+        description: 'Variant label used in the release name'
+        required: true
+        default: 'organ'
+      MAKEFILE_NAME:
+        description: 'Lunch product prefix (workflow appends -eng)'
+        required: true
+        default: 'twrp_organ-bp2a'
+      BUILD_TARGET:
+        description: 'Build target (workflow builds <target>image)'
+        required: true
+        default: 'recovery'
+
+jobs:
+  build:
+    if: github.event.repository.owner.id == github.event.sender.id
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      ANDROID_ROOT: ${{ github.workspace }}/workspace/fox_${{ inputs.MANIFEST_BRANCH }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Clean up the runner
+        uses: rokibhasansagar/slimhub_actions@main
+
+      - name: Initialize workspace
+        id: pwd
+        run: |
+          mkdir -p workspace
+          cd workspace
+          echo "workspace-folder=$(pwd)" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare the build environment
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        run: |
+          sudo apt-get install git aria2 -y
+          git clone --depth 1 https://gitlab.com/OrangeFox/misc/scripts
+          cd scripts
+          sudo bash setup/android_build_env.sh
+          sed -i 's/cd -/cd ../g' setup/install_android_sdk.sh
+          sudo bash setup/install_android_sdk.sh
+
+      - name: Sync OrangeFox sources
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        env:
+          SYNC_URL: ${{ inputs.SYNC_URL }}
+          MANIFEST_BRANCH: ${{ inputs.MANIFEST_BRANCH }}
+        run: |
+          git clone --depth 1 "$SYNC_URL"
+          cd sync
+          ./orangefox_sync.sh --branch "$MANIFEST_BRANCH" --path "$ANDROID_ROOT"
+
+      - name: Clone device tree
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        env:
+          DEVICE_TREE_URL: ${{ inputs.DEVICE_TREE_URL }}
+          DEVICE_TREE_BRANCH: ${{ inputs.DEVICE_TREE_BRANCH }}
+          DEVICE_PATH: ${{ inputs.DEVICE_PATH }}
+          DEFAULT_DEVICE_TREE_BRANCH: ${{ github.ref_name }}
+        run: |
+          DEST="$ANDROID_ROOT/$DEVICE_PATH"
+          if [ -n "$DEVICE_TREE_URL" ]; then
+            git clone --depth 1 "$DEVICE_TREE_URL" -b "${DEVICE_TREE_BRANCH:-$DEFAULT_DEVICE_TREE_BRANCH}" "$DEST"
+          else
+            echo "DEVICE_TREE_URL is empty; using the repository checked out by this workflow."
+            mkdir -p "$DEST"
+            git -C "$GITHUB_WORKSPACE" archive HEAD | tar -x -C "$DEST"
+          fi
+
+          # TWRP copies recovery/root with its file modes. Restore executable
+          # bits for init services and scripts (Windows checkouts and web
+          # uploads often record them as 0644).
+          chmod 755 "$DEST/vendorsetup.sh" 2>/dev/null || true
+          if [ -d "$DEST/recovery/root/system/bin" ]; then
+            find "$DEST/recovery/root/system/bin" -maxdepth 1 -type f -name '*.sh' -exec chmod 755 {} +
+          fi
+          if [ -d "$DEST/recovery/root/vendor/bin" ]; then
+            find "$DEST/recovery/root/vendor/bin" -type f -exec chmod 755 {} +
+          fi
+
+      - name: Set swap space
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 12
+
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ runner.os }}-${{ inputs.DEVICE_NAME }}-${{ github.sha }}
+          restore-keys: ${{ runner.os }}-${{ inputs.DEVICE_NAME }}
+
+      - name: Build recovery
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        env:
+          MAKEFILE_NAME: ${{ inputs.MAKEFILE_NAME }}
+          BUILD_TARGET: ${{ inputs.BUILD_TARGET }}
+        run: |
+          HOME_CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
+          BIND_CCACHE_DIR=/mnt/ccache
+
+          echo "Creating/Binding CCACHE directories ..."
+          mkdir -p "$HOME_CCACHE_DIR"
+          sudo mkdir -p "$BIND_CCACHE_DIR"
+          sudo mount --bind "$HOME_CCACHE_DIR" "$BIND_CCACHE_DIR"
+
+          cd "$ANDROID_ROOT"
+          set +e
+          source build/envsetup.sh
+          set -e
+          lunch "${MAKEFILE_NAME}-eng"
+          make clean
+          mka adbd "${BUILD_TARGET}image" -j"$(nproc --all)"
+
+      - name: Check the output directory
+        if: always()
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        env:
+          DEVICE_NAME: ${{ inputs.DEVICE_NAME }}
+        run: |
+          ls -al "$ANDROID_ROOT/out/target/product/" || true
+          echo
+          ls -al "$ANDROID_ROOT/out/target/product/$DEVICE_NAME/" || true
+
+      - name: Verify recovery image
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        env:
+          DEVICE_NAME: ${{ inputs.DEVICE_NAME }}
+        run: |
+          OUT_DIR="$ANDROID_ROOT/out/target/product/$DEVICE_NAME"
+          shopt -s nullglob
+          imgs=("$OUT_DIR"/*.img)
+          if [ "${#imgs[@]}" -eq 0 ]; then
+            echo "::error::No images found in $OUT_DIR"
+            exit 1
+          fi
+
+          LIMIT=104857600  # 100 MiB recovery partition
+          found=0
+          for img in "${imgs[@]}"; do
+            name=$(basename "$img")
+            size=$(stat -c%s "$img")
+            echo "$name: $size bytes"
+            case "$name" in
+              *recovery*.img|OrangeFox*.img|TWRP*.img)
+                found=1
+                if [ "$size" -gt "$LIMIT" ]; then
+                  echo "::error::$name ($size bytes) exceeds the $LIMIT-byte recovery partition"
+                  exit 1
+                fi
+                ;;
+            esac
+          done
+
+          if [ "$found" -ne 1 ]; then
+            echo "::error::No recovery, OrangeFox or TWRP image found in $OUT_DIR"
+            exit 1
+          fi
+
+          sha_files=()
+          for f in "$OUT_DIR"/*.img "$OUT_DIR"/*.zip; do
+            if [ -f "$f" ]; then
+              sha_files+=("$(basename "$f")")
+            fi
+          done
+          (cd "$OUT_DIR" && sha256sum "${sha_files[@]}") > "$OUT_DIR/sha256sums.txt"
+          cat "$OUT_DIR/sha256sums.txt"
+
+      - name: Collect release files
+        id: release
+        working-directory: ${{ steps.pwd.outputs.workspace-folder }}
+        env:
+          DEVICE_NAME: ${{ inputs.DEVICE_NAME }}
+        run: |
+          OUT_DIR="$ANDROID_ROOT/out/target/product/$DEVICE_NAME"
+          assets=()
+          for f in "$OUT_DIR"/*.img "$OUT_DIR"/*.zip "$OUT_DIR"/sha256sums.txt; do
+            if [ -f "$f" ]; then
+              assets+=("$f")
+            fi
+          done
+
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets found in $OUT_DIR"
+            exit 1
+          fi
+
+          {
+            echo "files<<EOF"
+            printf '%s\n' "${assets[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Get current date
+        id: date
+        run: echo "builddate=$(date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.release.outputs.files }}
+          fail_on_unmatched_files: true
+          name: OrangeFox-${{ inputs.DEVICE_VARIANT }}-${{ steps.date.outputs.builddate }}
+          tag_name: ${{ inputs.DEVICE_NAME }}-fox${{ inputs.MANIFEST_BRANCH }}-${{ steps.date.outputs.builddate }}-${{ github.run_number }}-${{ github.run_attempt }}
+          body: |
+            Manifest: ${{ inputs.MANIFEST_BRANCH }}
+            Device: ${{ inputs.DEVICE_NAME }} (${{ inputs.DEVICE_VARIANT }})
+            Build date: ${{ steps.date.outputs.builddate }}
+            Commit: ${{ github.sha }}
+            Workflow run: ${{ github.run_number }} (attempt ${{ github.run_attempt }})
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
