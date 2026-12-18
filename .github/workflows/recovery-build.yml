@@ -82,7 +82,9 @@ jobs:
         uses: easimon/maximize-build-space@master
         with:
           root-reserve-mb: 8192
-          temp-reserve-mb: 100
+          # /mnt is on the same root filesystem on this runner, so reserve
+          # space there too; otherwise the second PV image fills / completely.
+          temp-reserve-mb: 6144
           swap-size-mb: 12288
 
       - name: Check out repository
@@ -142,6 +144,7 @@ jobs:
         env:
           MAKEFILE_NAME: ${{ inputs.MAKEFILE_NAME }}
           BUILD_TARGET: ${{ inputs.BUILD_TARGET }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           df -h
           free -h
@@ -152,11 +155,11 @@ jobs:
           # compilation, so disable it before and after lunch (vendorsetup.sh
           # exports USE_CCACHE=1 and CCACHE_EXEC).
           export CCACHE_DISABLE=1
-          export USE_CCACHE=0
+          export USE_CCACHE=false
           sudo mkdir -p /mnt/ccache
 
-          # Keep temporary files on the maximized workspace volume instead of
-          # the small reserved root filesystem.
+          # Keep temporary files on the workspace volume instead of the
+          # reserved root filesystem.
           mkdir -p "$GITHUB_WORKSPACE/tmp"
           export TMPDIR="$GITHUB_WORKSPACE/tmp"
 
@@ -166,7 +169,7 @@ jobs:
           set -e
           lunch "${MAKEFILE_NAME}-eng"
           unset CCACHE_EXEC
-          export USE_CCACHE=0
+          export USE_CCACHE=false
           export CCACHE_DISABLE=1
           make clean
           df -h
