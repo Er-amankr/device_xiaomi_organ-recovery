@@ -78,14 +78,25 @@ jobs:
           cd /
           sudo rm -rf /tmp/fox-scripts
 
-      - name: Maximize build disk space
-        uses: easimon/maximize-build-space@master
+      - name: Add swap space
+        uses: pierotofy/set-swap-space@master
         with:
-          root-reserve-mb: 8192
-          # /mnt is on the same root filesystem on this runner, so reserve
-          # space there too; otherwise the second PV image fills / completely.
-          temp-reserve-mb: 6144
-          swap-size-mb: 12288
+          swap-size-gb: 16
+
+      - name: Tune swap usage
+        run: |
+          # Soong analysis plus ninja/clang peaks above the 15.6 GiB of
+          # physical RAM on GitHub-hosted runners. Make the kernel actually
+          # use the swap file instead of OOM-killing the runner.
+          sudo sysctl -w vm.swappiness=100 || true
+          sudo sysctl -w vm.overcommit_memory=1 || true
+          sudo sysctl -w vm.vfs_cache_pressure=50 || true
+          sudo sysctl -w vm.min_free_kbytes=65536 || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo swapon -a 2>/dev/null || true
+          free -h
+          swapon --show
+          df -h
 
       - name: Check out repository
         uses: actions/checkout@v4
