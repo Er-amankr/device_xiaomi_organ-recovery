@@ -1,0 +1,54 @@
+name: disk-check
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clean up the runner
+        uses: rokibhasansagar/slimhub_actions@main
+
+      - name: Prepare the build environment
+        run: |
+          sudo apt-get install git aria2 -y
+          git clone --depth 1 https://gitlab.com/OrangeFox/misc/scripts /tmp/fox-scripts
+          cd /tmp/fox-scripts
+          sudo bash setup/android_build_env.sh
+          sed -i 's/cd -/cd ../g' setup/install_android_sdk.sh
+          sudo bash setup/install_android_sdk.sh
+          cd /
+          sudo rm -rf /tmp/fox-scripts
+
+      - name: Report before maximize
+        run: |
+          id
+          nproc
+          free -h
+          swapon --show || true
+          df -h
+          df -i
+
+      - name: Maximize build disk space
+        uses: easimon/maximize-build-space@master
+        with:
+          root-reserve-mb: 8192
+          temp-reserve-mb: 100
+          swap-size-mb: 12288
+
+      - name: Report after maximize
+        run: |
+          echo "PWD=$PWD GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          free -h
+          swapon --show || true
+          df -h
+          df -i
+          lsblk || true
+          sudo vgs || true
+          sudo lvs || true
+          command -v java && java -version 2>&1 || true
+          command -v gh && gh --version | head -1 || true
+          ls -la "$HOME/Android/Sdk" 2>/dev/null | head -10 || true
+          ls "$ANDROID_HOME" 2>/dev/null || true
+          du -sh "$HOME/Android/Sdk" 2>/dev/null || true
